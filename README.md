@@ -8,7 +8,8 @@ Sedna is a bioinformatic pipeline dedicated to the bioprospecting analysis of Bi
 The tasks performed by Sedna are the following.  
 **Identify BGC sequences**. To take full advantage of current and future developments in BGC prediction, our pipeline implements a plug-and-play integration of third-party BGC annotation tools. This allows us to use an ensemble approach to improve both sensitivity and specificity in BGC detection. At present, the tools included are antiSMASH, gecco, and deepBGC.  
 **Creating a BGC catalog**. Since we integrate different BGC prediction tools, some BGC sequences will be predicted by more than one tool, leading to duplications in our results. To generate a catalog of unique BGC sequences, our pipeline implements a dereplication step. This process uses the contig IDs and coordinates of the BGC sequences to remove duplicates. Accordingly, this approach enables us to obtain a catalog of unique BGC sequences that integrates predictions from multiple BGC annotation tools. The dereplication is a recursive function that merges the predictions of the tools pairwise, so it works with any number of BGC annotation tools: to integrate a new tool, only a wrapper script is needed, which runs the tool and formats its output into the common format (see Outputs), together with its integration in the Nextflow pipeline (a module file, a container image, and the lines in `sedna.nf` that pass its output to the dereplication).  
-**Outputs**. For each sample, Sedna writes the predictions of each annotation tool and a dereplicated and standardized BGC dataset. The predictions of all tools share a common format: a metadata table (`annot_metadata.tsv`) and one GenBank file per BGC, named after the antiSMASH convention. In the dereplicated dataset, the BGC classes of the different tools are mapped to a common vocabulary (`bgc_class_formatted`), and each BGC records the tools that predicted it (`tools`, `n_tools`). The dataset comes in three versions, which contain the same BGCs and differ only in the coordinates of BGCs predicted by more than one tool:
+**Embedding the BGCs**. To compare BGCs with each other, Sedna represents every BGC of the catalog as a vector. Instead of describing a BGC by its annotated protein domains, which needs a reference database, the vocabulary is derived from the sequences themselves: the ORFs of every BGC of every sample are clustered together with MMseqs2, and a BGC is then described by the set of clusters its ORFs fall into. Each BGC is written in two representations of that set, a multi-hot vector and a MinHash signature, so that two BGCs sharing many ORF clusters end up close to each other. Since the clustering is done over all the samples at once, the vocabulary is shared and the vectors of different samples are comparable.  
+**Outputs**. For each sample, Sedna writes the predictions of each annotation tool and a dereplicated and standardized BGC dataset, plus one set of BGC vectors for the whole run. The predictions of all tools share a common format: a metadata table (`annot_metadata.tsv`) and one GenBank file per BGC, named after the antiSMASH convention. In the dereplicated dataset, the BGC classes of the different tools are mapped to a common vocabulary (`bgc_class_formatted`), and each BGC records the tools that predicted it (`tools`, `n_tools`). The dataset comes in three versions, which contain the same BGCs and differ only in the coordinates of BGCs predicted by more than one tool:
 - `longest`: the longest prediction.
 - `core`: the region supported by the most tools (their intersection when they all overlap).
 - `extended`: from the leftmost start to the rightmost end of all predictions.
@@ -68,7 +69,7 @@ nextflow run sedna.nf \
 
 Add `-resume` to continue an interrupted run, or to re-run with different parameters: only the modules affected by a changed parameter, and those downstream of them, are re-run. For example, changing `--overlap_thres` re-runs only module 4. Add `-profile slurm` to submit to a SLURM cluster with Apptainer.
 
-The pipeline runs four modules:
+The pipeline runs five modules:
 
 | Module | Task | Runs |
 |---|---|---|
@@ -121,7 +122,24 @@ Each `module-4-dereplication/<sample>/dereplicated/<version>/annot_metadata.tsv`
 
 The final catalogs are linked in `output/<sample>`, a symlink to `intermediate/module-4-dereplication/<sample>/dereplicated`, which holds the `longest`, `core` and `extended` versions.
 
-Module 5 writes, over the BGCs of all the samples: `orfs/<bgc_id>.faa` and `orfs/orfs.tsv` (the ORFs of each BGC), `clusters/orfs_id<identity>_cluster.tsv` and `clusters/cluster_summary.tsv` (the MMseqs2 clusterings), and, per `--identities` value, `vectors/multi_hot_<identity>.tsv` (one row per BGC and cluster) and `vectors/minhash_<identity>.tsv` (a signature of `--minhash_bits` bits). Both are written unnormalised: the cosine distance normalises the multi-hot rows, and dividing the MinHash bits by `sqrt(n_bits / 2)` makes the Euclidean distance estimate `sqrt(1 - Jaccard)`.
+#### BGC embeddings (module 5)
+
+Module 5 runs once for the whole pipeline, over the `--derep_version` catalog (`longest` by default) of every sample. It writes `module-5-mmseqs2/`:
+
+| File | Content |
+|---|---|
+| `orfs/<bgc_id>.faa` | the ORFs of one BGC: the translated CDS features of its GenBank file, in GenBank order |
+| `orfs/orfs.tsv` | `bgc_id`, `n_orfs`, `n_without_translation` |
+| `clusters/orfs_id<identity>_cluster.tsv` | MMseqs2's representative/member pairs, one file per identity |
+| `clusters/cluster_summary.tsv` | `identity`, `sequences`, `clusters`, `singletons`, `largest` |
+| `vectors/multi_hot_<identity>.tsv` | `bgc_id`, `cluster`: one row per BGC and cluster, i.e. per 1 of the presence/absence vector |
+| `vectors/minhash_<identity>.tsv` | `bgc_id` and `--minhash_bits` columns of 0/1 |
+
+The ORFs are clustered with `mmseqs easy-cluster` at each `--identities` value, with `--cov-mode 1`, so a shorter sequence may join a cluster it aligns to over most of the representative's length. An identity may name one clustering (`0.4`) or the union of several (`0.4+0.6`): the vocabularies of a union are pooled into one matrix, each cluster label prefixed with the identity it came from, so a BGC carries both a fine-grained and a coarse description at once. One pair of vector files is written per `--identities` value.
+
+The two representations describe the same set of clusters. `multi_hot` is presence/absence, with multiplicity discarded: a BGC carrying the same cluster twice still contributes one row. `minhash` is a 1-bit MinHash of that set, where two BGCs agree on a bit with probability `(1 + J) / 2`, `J` being the Jaccard index of their sets; `--seed` fixes the hash functions, so a rerun gives the same signatures.
+
+Both are written unnormalised, because the distance belongs to whatever uses the vectors: the cosine distance normalises the multi-hot rows (for a union, jointly over the pooled vocabulary), and dividing the MinHash bits by `sqrt(n_bits / 2)` makes the Euclidean distance estimate `sqrt(1 - Jaccard)`.
 
 Outputs of modules 1–3 are published only with `--full_output true` (the default).
 
