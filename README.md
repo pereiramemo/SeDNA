@@ -27,7 +27,7 @@ git clone https://github.com/new-atlantis-labs/SeDNA.git
 cd SeDNA
 ```
 
-2. Build the four module images. This must be run from the repository root:
+2. Build the five module images. This must be run from the repository root:
 ```
 bash docker/dockerbuild_commands.sh
 ```
@@ -76,8 +76,9 @@ The pipeline runs four modules:
 | 2 | BGC annotation with [deepBGC](https://github.com/Merck/deepbgc) | per sample |
 | 3 | BGC annotation with [GECCO](https://github.com/zellerlab/GECCO) | per sample |
 | 4 | Dereplication of the three tools' predictions | per sample |
+| 5 | BGC embeddings with [MMseqs2](https://github.com/soedinglab/MMseqs2) | once, over all samples |
 
-Modules 1–3 run concurrently. Any of them can be dropped with `--skip_antismash`, `--skip_deepbgc` or `--skip_gecco`. Since the same sequences are annotated with different tools, some BGCs are predicted more than once; module 4 merges these duplicates into one catalog per sample, using the contig IDs and coordinates of the predictions. It works with any number of annotation tools, and writes the catalog in three versions (`longest`, `core`, `extended`; see Outputs). `--stop_at_module N` stops the pipeline after module N.
+Modules 1–3 run concurrently. Any of them can be dropped with `--skip_antismash`, `--skip_deepbgc` or `--skip_gecco`. Since the same sequences are annotated with different tools, some BGCs are predicted more than once; module 4 merges these duplicates into one catalog per sample, using the contig IDs and coordinates of the predictions. It works with any number of annotation tools, and writes the catalog in three versions (`longest`, `core`, `extended`; see Outputs). Module 5 then represents every BGC of the catalog by the clusters its ORFs fall into: it extracts the translated CDSs of each BGC, clusters the ORFs of all the samples together with MMseqs2, and writes two vector representations of each BGC's set of clusters (`multi_hot` and `minhash`). Since the clustering is global, it runs as a single task once module 4 has finished on every sample, and the vocabulary is shared, so the vectors of different samples are comparable. `--stop_at_module N` stops the pipeline after module N.
 
 Default thresholds:
 
@@ -88,6 +89,10 @@ Default thresholds:
 | `--gecco_score_thres` | 0.80 | minimum GECCO probability of a BGC (GECCO's default) |
 | `--gecco_cds_count_thres` | 3 | minimum number of CDSs of a GECCO BGC (GECCO's default) |
 | `--overlap_thres` | 0.80 | minimum overlap, as a fraction of the longer BGC, for two predictions to be reported as overlapped rather than partially overlapped |
+| `--derep_version` | longest | version of the catalog the ORFs of module 5 come from |
+| `--identities` | 0.4+0.6 | MMseqs2 identities; `a+b` pools the vocabularies of two clusterings, so a BGC carries both a fine-grained and a coarse description |
+| `--coverage` | 0.8 | MMseqs2 `-c`, the fraction of the target that must align |
+| `--minhash_bits` | 4096 | length of the MinHash signature |
 
 deepBGC detects BGCs with its own default score of 0.5, and module 2 then removes those below `--deepbgc_score_thres` or `--deepbgc_cds_count_thres` (kept in `gbks_removed/`). The deepBGC thresholds are stricter than deepBGC's defaults (score 0.5, one protein), since deepBGC can predict many false positives.
 
@@ -101,6 +106,7 @@ tests/sedna-output/
     module-3-gecco/<sample>/          GECCO:     gbks/, annot_metadata.tsv
     module-4-dereplication/<sample>/  dereplicated/{longest,core,extended}/ (the BGC catalog),
                                       overlapped/, partially_overlapped/, non_overlapped/
+    module-5-mmseqs2/                 MMseqs2:   orfs/, clusters/, vectors/ (all samples together)
 ```
 
 The de-replicated catalog comes in three versions of the same BGCs, which differ only in the coordinates of BGCs predicted by several tools:
@@ -115,11 +121,13 @@ Each `module-4-dereplication/<sample>/dereplicated/<version>/annot_metadata.tsv`
 
 The final catalogs are linked in `output/<sample>`, a symlink to `intermediate/module-4-dereplication/<sample>/dereplicated`, which holds the `longest`, `core` and `extended` versions.
 
+Module 5 writes, over the BGCs of all the samples: `orfs/<bgc_id>.faa` and `orfs/orfs.tsv` (the ORFs of each BGC), `clusters/orfs_id<identity>_cluster.tsv` and `clusters/cluster_summary.tsv` (the MMseqs2 clusterings), and, per `--identities` value, `vectors/multi_hot_<identity>.tsv` (one row per BGC and cluster) and `vectors/minhash_<identity>.tsv` (a signature of `--minhash_bits` bits). Both are written unnormalised: the cosine distance normalises the multi-hot rows, and dividing the MinHash bits by `sqrt(n_bits / 2)` makes the Euclidean distance estimate `sqrt(1 - Jaccard)`.
+
 Outputs of modules 1–3 are published only with `--full_output true` (the default).
 
 # How to uninstall
 
-Remove the images (`docker rmi ghcr.io/pereiramemo/sedna/module-{1..4}:latest`) and the database and cache directory `~/.sedna`.
+Remove the images (`docker rmi ghcr.io/pereiramemo/sedna/module-{1..5}:latest`) and the database and cache directory `~/.sedna`.
 
 
 # Citation

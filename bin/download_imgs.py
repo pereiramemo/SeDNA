@@ -29,7 +29,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 from utils import run, check_tools, check_file
 
 # Number of pipeline modules. Must track docker/dockerbuild_commands.sh.
-N_MODULES = 4
+N_MODULES = 5
 IMAGE_TEMPLATE = "ghcr.io/pereiramemo/sedna/module-{n}:latest"
 
 # Must match apptainer.cacheDir in nextflow.config, which is the single source of

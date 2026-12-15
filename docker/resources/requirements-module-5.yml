@@ -1,0 +1,9 @@
+name: sedna-module-5
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python=3.12
+  - mmseqs2=15.6f452
+  - biopython=1.84
+  - numpy=2.1

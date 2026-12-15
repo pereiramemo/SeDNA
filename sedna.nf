@@ -5,6 +5,7 @@ include { MODULE1_ANTISMASH } from './modules/sedna-module-1.nf'
 include { MODULE2_DEEPBGC } from './modules/sedna-module-2.nf'
 include { MODULE3_GECCO } from './modules/sedna-module-3.nf'
 include { MODULE4_DEREPLICATION } from './modules/sedna-module-4.nf'
+include { MODULE5_MMSEQS2 } from './modules/sedna-module-5.nf'
 
 workflow {
 
@@ -18,7 +19,7 @@ workflow {
         General:
           --output_dir      DIR   Output directory (default: ${params.output_dir})
           --nslots          INT   CPU threads per per-sample task (default: ${params.nslots})
-          --stop_at_module  INT   Stop after module N, 1-4; 1-3 all mean "after BGC annotation" (default: ${params.stop_at_module})
+          --stop_at_module  INT   Stop after module N, 1-5; 1-3 all mean "after BGC annotation" (default: ${params.stop_at_module})
           --full_output     BOOL  Publish all intermediate outputs (default: ${params.full_output})
           --publish_mode    STR   publishDir mode: copy | symlink | rellink | link | move (default: ${params.publish_mode})
           --maxForks        INT   Max per-sample tasks run in parallel (default: ${params.maxForks})
@@ -27,7 +28,8 @@ workflow {
         Threading: modules 1-4 run one task per sample, each using --nslots
         threads; --maxForks caps each module separately, not the pipeline as a
         whole. Modules 1, 2 and 3 are independent branches and run at the same
-        time.
+        time. MODULE5_MMSEQS2 is a single task for the whole run, also using
+        --nslots threads.
 
         Input:
           --from_fasta_tsv  TSV   sample_name, fasta (default: ${params.from_fasta_tsv})
@@ -49,6 +51,13 @@ workflow {
         MODULE4_DEREPLICATION — Dereplication:
           --overlap_thres   NUM   Overlap fraction separating overlapped from partially overlapped (default: ${params.overlap_thres})
           --synonyms_file   PATH  BGC class synonyms table (default: ${params.synonyms_file})
+
+        MODULE5_MMSEQS2 — BGC embeddings:
+          --derep_version   STR   Catalog version the ORFs come from: longest | core | extended (default: ${params.derep_version})
+          --identities      STR   MMseqs2 identities, comma-separated; 'a+b' is the union of two (default: ${params.identities})
+          --coverage        NUM   MMseqs2 -c, fraction of the target that must align (default: ${params.coverage})
+          --minhash_bits    INT   Length of the MinHash signature (default: ${params.minhash_bits})
+          --seed            INT   Seed of the MinHash hash functions (default: ${params.seed})
         """.stripIndent()
         exit 0
     }
@@ -71,6 +80,11 @@ workflow {
     module3_opts = [score_thres:      params.gecco_score_thres.toString(),
                     cds_count_thres:  params.gecco_cds_count_thres.toString()]
     module4_opts = [overlap_thres:    params.overlap_thres.toString()]
+    module5_opts = [derep_version:    params.derep_version.toString(),
+                    identities:       params.identities.toString(),
+                    coverage:         params.coverage.toString(),
+                    minhash_bits:     params.minhash_bits.toString(),
+                    seed:             params.seed.toString()]
 
     // Input samplesheet
     samplesheet = params.from_fasta_tsv
@@ -118,6 +132,15 @@ workflow {
             .map { sample_name, dirs, fasta -> tuple(sample_name, fasta, dirs) }
             // -> tuple(sample_name, fasta, [tool dirs in tool order])
         module4_out   = MODULE4_DEREPLICATION(module4_in_ch, file(params.synonyms_file, checkIfExists: true), module4_opts)
+    }
+
+    // MODULE5_MMSEQS2: BGC embeddings of the dereplicated catalog. collect()
+    // waits for module 4 on every sample and hands them over as one list: the
+    // ORFs of all the BGCs are clustered together, so the cluster vocabulary is
+    // shared and the vectors of different samples are comparable.
+    if (stop >= 5) {
+        module5_in_ch = module4_out.derep.map { sample_name, derep_dir -> derep_dir }.collect()
+        module5_out   = MODULE5_MMSEQS2(module5_in_ch, module5_opts)
     }
 
 }
